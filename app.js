@@ -23,6 +23,44 @@ let entries = load(KEY), drafts = load(DRAFTS);
 let tab = 'day', day = today(), seenToday = day, year = +day.slice(0, 4), month = +day.slice(5, 7) - 1;
 let editing = false, demo = null, gardenScroll = 0;
 
+// Fotoğraflar IndexedDB'de durur: anahtar gün, değer {type, data}. Kaydedilmemiş seçimler pending içinde:
+// Blob = yeni fotoğraf, null = kaldırıldı, yok = değişmedi
+const pending = {};
+let dbOpen, shownUrl;
+function photoDb(mode, run) {
+  dbOpen ||= new Promise((ok, no) => {
+    const q = indexedDB.open('bahce', 1);
+    q.onupgradeneeded = () => q.result.createObjectStore('photos');
+    q.onsuccess = () => { q.result.onclose = () => { dbOpen = null; }; ok(q.result); };
+    q.onerror = () => { dbOpen = null; no(q.error); };
+  });
+  return dbOpen.then(db => new Promise((ok, no) => {
+    const tx = db.transaction('photos', mode), q = run(tx.objectStore('photos'));
+    tx.oncomplete = () => ok(q.result); tx.onerror = tx.onabort = () => no(tx.error);
+  }));
+}
+const getPhoto = async k => { const p = await photoDb('readonly', st => st.get(k)); return p && new Blob([p.data], { type: p.type }); };
+const putPhoto = async (k, blob) => { const data = await blob.arrayBuffer(); await photoDb('readwrite', st => st.put({ type: blob.type, data }, k)); };
+const dropPhoto = k => photoDb('readwrite', st => st.delete(k));
+
+// Küçültür; yeniden çizildiği için konum gibi gizli bilgiler de silinir
+async function shrink(file) {
+  const url = URL.createObjectURL(file), img = new Image();
+  try {
+    img.src = url; await img.decode();
+    const k = Math.min(1, 1440 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', .82));
+    if (!blob) throw new Error('canvas');
+    return blob;
+  } finally { URL.revokeObjectURL(url); }
+}
+
+function showPhoto(img, blob) {
+  URL.revokeObjectURL(shownUrl); shownUrl = URL.createObjectURL(blob); img.src = shownUrl; img.hidden = false;
+}
+
 let toastTimer;
 function toast(text) {
   const t = document.getElementById('toast');
@@ -49,9 +87,12 @@ function renderDay(grow) {
     view.innerHTML = `${head}<section class="planted">
       <div class="plot ${grow ? 'grow' : ''}">${flower(m.id)}</div>
       <h2>${m.name}</h2><p class="muted">${m.plant}</p><p class="note"></p>
+      ${entry.photo ? `<img class="photo" alt="${longDate(day)} fotoğrafı" hidden>` : ''}
       <button type="button" class="quiet" id="edit">Düzenle</button></section>`;
     view.querySelector('.note').textContent = entry.note;
-    view.querySelector('#edit').onclick = () => { editing = true; drafts[day] = { mood: entry.mood, note: entry.note }; render(); };
+    const img = view.querySelector('.photo');
+    if (img) getPhoto(day).then(b => { if (b && img.isConnected) showPhoto(img, b); }).catch(() => toast('Fotoğraf açılamadı.'));
+    view.querySelector('#edit').onclick = () => { editing = true; delete pending[day]; drafts[day] = { mood: entry.mood, note: entry.note }; render(); };
   } else {
     const draft = drafts[day] || { mood: '', note: '' };
     view.innerHTML = `${head}<form>
@@ -60,6 +101,9 @@ function renderDay(grow) {
       </div><p class="hint" aria-live="polite"></p></fieldset>
       <label class="writing" for="note">Birkaç cümle</label>
       <textarea id="note" rows="5" maxlength="2000" placeholder="Bugünden aklında ne kaldı?"></textarea>
+      <div class="photobox"><img class="photo" alt="Seçtiğin fotoğraf" hidden>
+        <div class="pair"><label class="secondary"><span></span><input type="file" id="photo" accept="image/*"></label>
+        <button type="button" class="secondary" id="nophoto">Kaldır</button></div></div>
       <button type="submit" class="primary">${entry ? 'Kaydet' : 'Bahçeye dik'}</button>
       ${entry ? '<button type="button" class="quiet" id="cancel">Vazgeç</button>' : ''}</form>`;
     const form = view.querySelector('form'), note = form.querySelector('#note'), hint = form.querySelector('.hint');
@@ -70,22 +114,46 @@ function renderDay(grow) {
       form.querySelector('.primary').disabled = !m;
     };
     sync();
+    const k = day, img = form.querySelector('.photo'), drop = form.querySelector('#nophoto'), box = form.querySelector('.photobox');
+    const paintPhoto = async () => {
+      const has = pending[k] === undefined ? !!entry?.photo : !!pending[k];
+      box.classList.toggle('has', has); drop.hidden = !has;
+      box.querySelector('span').textContent = has ? 'Değiştir' : 'Fotoğraf ekle';
+      if (!has) { img.hidden = true; return; }
+      const blob = pending[k] || await getPhoto(k).catch(() => null);
+      if (blob && img.isConnected) showPhoto(img, blob);
+    };
+    paintPhoto();
+    form.querySelector('#photo').onchange = async e => {
+      e.stopPropagation();
+      const file = e.target.files[0]; e.target.value = '';
+      if (!file) return;
+      try { pending[k] = await shrink(file); if (form.isConnected) paintPhoto(); } catch { toast('Bu fotoğraf açılamadı, başka birini dene.'); }
+    };
+    drop.onclick = () => { pending[k] = null; paintPhoto(); };
     form.oninput = () => {
       draft.mood = form.elements.mood.value; draft.note = note.value;
       drafts[day] = draft; save(DRAFTS, drafts); sync();
     };
-    form.onsubmit = e => {
+    form.onsubmit = async e => {
       e.preventDefault();
-      if (!byId[draft.mood]) return;
-      const isNew = !entries[day], updated = { ...entries, [day]: { mood: draft.mood, note: note.value.trim(), at: Date.now() } };
-      if (!save(KEY, updated)) return;
+      if (!byId[draft.mood] || form.dataset.busy) return;
+      form.dataset.busy = 1;
+      const isNew = !entries[k], change = pending[k], photo = change === undefined ? !!entry?.photo : !!change, words = note.value.trim();
+      try { if (change) await putPhoto(k, change); }
+      catch { delete form.dataset.busy; toast('Fotoğraf kaydedilemedi: telefonda yer kalmamış olabilir.'); return; }
+      const updated = { ...entries, [k]: { mood: draft.mood, note: words, at: Date.now(), ...(photo && { photo: true }) } };
+      if (!save(KEY, updated)) { delete form.dataset.busy; return; }
+      if (change === null) dropPhoto(k).catch(() => {});
+      delete pending[k];
+      if (!form.isConnected) { entries = updated; delete drafts[k]; save(DRAFTS, drafts); return; }
       entries = updated; editing = false; delete drafts[day]; save(DRAFTS, drafts);
       navigator.storage?.persist?.();
       render(true); scrollTo(0, 0);
       if (isNew) toast(`${byId[draft.mood].plant} bahçene dikildi.`);
     };
     const cancel = form.querySelector('#cancel');
-    if (cancel) cancel.onclick = () => { editing = false; delete drafts[day]; save(DRAFTS, drafts); render(); };
+    if (cancel) cancel.onclick = () => { editing = false; delete pending[day]; delete drafts[day]; save(DRAFTS, drafts); render(); };
   }
   const go = n => { day = shift(day, n); editing = false; render(); };
   view.querySelector('#prev').onclick = () => go(-1);
@@ -149,8 +217,8 @@ function monthSvg(data, now) {
     const x = 6 + 42.5 * (col + .5) + (future ? 0 : (rand('x' + k) - .5) * 9), y = 62 + row * 68 + (future ? 0 : (rand('y' + k) - .5) * 7);
     const label = `<text x="${x.toFixed(1)}" y="${(y + 13).toFixed(1)}" font-size="11" text-anchor="middle">${d}</text>`;
     s += future ? `<g opacity=".45">${label}</g>`
-      : `<g class="dayplant" data-day="${k}" tabindex="0" role="button" aria-label="${longDate(k)}, ${e ? byId[e.mood].name : 'boş'}">
-        <rect x="${(x - 21).toFixed(1)}" y="${(y - 48).toFixed(1)}" width="42" height="64" rx="10" fill="transparent"/>${e ? plantAt(e.mood, x, y, 32) : gapAt(x, y - 2)}${label}</g>`;
+      : `<g class="dayplant" data-day="${k}" tabindex="0" role="button" aria-label="${longDate(k)}, ${e ? byId[e.mood].name + (e.photo ? ', fotoğraflı' : '') : 'boş'}">
+        <rect x="${(x - 21).toFixed(1)}" y="${(y - 48).toFixed(1)}" width="42" height="64" rx="10" fill="transparent"/>${e ? plantAt(e.mood, x, y, 32) : gapAt(x, y - 2)}${label}${e?.photo ? `<g transform="translate(${(x + 9).toFixed(1)} ${(y + 5).toFixed(1)})"><rect width="10" height="8" rx="1.5" fill="#fff" stroke="#16362a"/><path d="M1.5 7L4 3.8L6 6L7.2 4.8L8.7 7Z" fill="#16362a"/></g>` : ''}</g>`;
   }
   return `<svg viewBox="0 0 352 288" role="group" aria-label="${MONTHS[month]}">${s}</svg>`;
 }
@@ -168,7 +236,7 @@ function renderGarden() {
     <section class="month"><h2>${MONTHS[month]}</h2><div style="background:${GROUND[month]}">${monthSvg(data, now)}</div></section>${keys.length ? summary(data, keys) : ''}
     ${demo ? '' : `<section class="tools"><button type="button" class="quiet" id="demo">Dolu bir yıl nasıl görünür?</button>
       <div class="remind"><h2>Hatırlatma</h2><p class="muted" id="remindText"></p><button type="button" class="secondary" id="remind"></button></div>
-      <h2>Yedek</h2><p class="muted">Yazdıkların yalnızca bu telefonda. ${localStorage.getItem(BACKUP) ? `Son yedek: ${longDate(localStorage.getItem(BACKUP))} ${localStorage.getItem(BACKUP).slice(0, 4)}.` : 'Henüz yedek almadın.'}</p>
+      <h2>Yedek</h2><p class="muted">Yazdıkların ve fotoğrafların yalnızca bu telefonda. ${localStorage.getItem(BACKUP) ? `Son yedek: ${longDate(localStorage.getItem(BACKUP))} ${localStorage.getItem(BACKUP).slice(0, 4)}.` : 'Henüz yedek almadın.'}</p>
       <div class="pair"><button type="button" class="secondary" id="export">Yedek al</button>
       <label class="secondary">Yedekten yükle<input type="file" id="import" accept=".json,application/json"></label></div></section>`}`;
 
@@ -188,7 +256,7 @@ function renderGarden() {
   view.querySelector('#next').onclick = () => go(1);
   view.querySelector('#demo').onclick = () => { demo = demo ? null : demoYear(year); render(); scrollTo(0, 0); };
   if (!demo) {
-    showReminder();
+    showReminder(); readyBackup = null;
     view.querySelector('#export').onclick = exportData;
     view.querySelector('#import').onchange = e => importData(e.target.files[0]);
   }
@@ -205,7 +273,7 @@ function summary(data, keys) {
 }
 
 // Her akşam 20:00 hatırlatması. Göndericiye yalnızca telefonun bildirim adresi gider.
-const REMINDER_URL = 'https://bahcem-hatirlatici.yeliz-sari.workers.dev';
+const REMINDER_URL = 'https://bahcem-hatirlatici.gunluk-bahce.workers.dev';
 const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 const swReady = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(() => no(new Error('sw')), 8000))]);
 async function askServer(path, body) {
@@ -250,35 +318,78 @@ async function toggleReminder(on, button) {
   finally { button.disabled = false; if (button.isConnected) showReminder(); }
 }
 
+// Yedek dosyası: ilk satır kayıtlar, sonraki her satır bir fotoğraf
+const toBase64 = blob => new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result.split(',')[1]); f.onerror = () => no(f.error); f.readAsDataURL(blob); });
+let readyBackup = null;
+async function makeBackup() {
+  const parts = [JSON.stringify({ app: 'bahcem', version: 2, entries }) + '\n'];
+  for (const k of Object.keys(entries).filter(k => entries[k].photo)) {
+    const blob = await getPhoto(k);
+    if (blob) parts.push(new Blob([JSON.stringify({ day: k, type: blob.type, data: await toBase64(blob) }) + '\n']));
+  }
+  return new File(parts, `bahcem-${today()}.json`, { type: 'application/json' });
+}
+
 async function exportData() {
-  const name = `bahcem-${today()}.json`;
-  const file = new File([JSON.stringify({ app: 'bahcem', version: 1, entries }, null, 2)], name, { type: 'application/json' });
+  const button = document.getElementById('export');
+  button.disabled = true;
   try {
-    if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] });
-    else {
+    const file = readyBackup || await makeBackup();
+    if (navigator.canShare?.({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); }
+      catch (e) {
+        // Hazırlık uzun sürdüyse iPhone ikinci bir dokunuş ister
+        if (e.name === 'NotAllowedError' && !readyBackup) { readyBackup = file; button.textContent = 'Yedeği kaydet'; toast('Yedek hazır, kaydetmek için bir kez daha dokun.'); return; }
+        throw e;
+      }
+    } else {
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(file); a.download = name; a.click();
+      a.href = URL.createObjectURL(file); a.download = file.name; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     }
-    localStorage.setItem(BACKUP, today()); render(); toast('Yedek hazır.');
-  } catch (e) { if (e.name !== 'AbortError') toast('Yedek alınamadı, tekrar dene.'); }
+    readyBackup = null; localStorage.setItem(BACKUP, today());
+    if (button.isConnected) render();
+    toast('Yedek hazır.');
+  } catch (e) { readyBackup = null; button.textContent = 'Yedek al'; if (e.name !== 'AbortError') toast('Yedek alınamadı, tekrar dene.'); }
+  finally { button.disabled = false; }
+}
+
+// Büyük dosyayı belleğe tümden almadan satır satır okur
+async function* linesOf(file) {
+  const STEP = 1 << 20; let rest = [];
+  for (let at = 0; at < file.size; at += STEP) {
+    let bytes = new Uint8Array(await file.slice(at, at + STEP).arrayBuffer()), nl;
+    while ((nl = bytes.indexOf(10)) >= 0) { yield await new Blob([...rest, bytes.subarray(0, nl)]).text(); rest = []; bytes = bytes.subarray(nl + 1); }
+    if (bytes.length) rest.push(bytes);
+  }
+  if (rest.length) yield await new Blob(rest).text();
 }
 
 async function importData(file) {
   if (!file) return;
   try {
-    const raw = JSON.parse(await file.text());
-    if (raw.app !== 'bahcem' || typeof raw.entries !== 'object') throw 0;
-    const merged = { ...entries }; let n = 0;
+    const lines = linesOf(file), first = (await lines.next()).value;
+    let raw; try { raw = JSON.parse(first); } catch { raw = JSON.parse(await file.text()); } // eski yedekler çok satırlı
+    if (raw?.app !== 'bahcem' || !raw.entries || typeof raw.entries !== 'object') throw 0;
+    const merged = { ...entries }, taken = new Set(), restored = new Set();
     for (const [k, e] of Object.entries(raw.entries)) {
       if (!/^\d{4}-\d\d-\d\d$/.test(k) || keyOf(dateOf(k)) !== k || !Object.hasOwn(byId, e?.mood)) continue;
       const at = Number(e.at) || 0;
       if (merged[k] && merged[k].at >= at) continue; // aynı günde yeni olan kalır
-      merged[k] = { mood: e.mood, note: String(e.note ?? '').slice(0, 2000), at }; n++;
+      merged[k] = { mood: e.mood, note: String(e.note ?? '').slice(0, 2000), at }; taken.add(k);
     }
+    if (raw.version >= 2) for await (const text of lines) {
+      if (!text) continue;
+      const p = JSON.parse(text), k = p.day;
+      if (!Object.hasOwn(merged, k) || !/^image\/(jpeg|png|webp)$/.test(p.type)) continue;
+      if (!taken.has(k) && !(merged[k].photo && !await getPhoto(k))) continue;
+      await putPhoto(k, new Blob([Uint8Array.from(atob(p.data), c => c.charCodeAt(0))], { type: p.type }));
+      merged[k] = { ...merged[k], photo: true }; restored.add(k);
+    }
+    const n = new Set([...taken, ...restored]).size;
     if (n && !save(KEY, merged)) return;
     entries = merged; render(); toast(n ? `${n} gün yüklendi.` : 'Yedekteki günler zaten bahçende.');
-  } catch { toast('Bu dosya bir Bahçem yedeği değil.'); }
+  } catch (e) { toast(e?.name === 'QuotaExceededError' ? 'Yüklenemedi: telefonda yer kalmamış olabilir.' : 'Bu dosya okunamadı ya da bir Bahçem yedeği değil.'); }
 }
 
 document.querySelector('nav').onclick = e => {

@@ -1,5 +1,5 @@
 // Uygulama dosyalarını telefonda saklar. Dosyaları değiştirince VERSION'ı artır.
-const VERSION = 'bahce-3';
+const VERSION = 'bahce-4';
 const FILES = ['./', 'style.css', 'flowers.js', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
