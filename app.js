@@ -167,6 +167,7 @@ function renderGarden() {
     ${ringSvg(data, now, keys.length)}
     <section class="month"><h2>${MONTHS[month]}</h2><div style="background:${GROUND[month]}">${monthSvg(data, now)}</div></section>${keys.length ? summary(data, keys) : ''}
     ${demo ? '' : `<section class="tools"><button type="button" class="quiet" id="demo">Dolu bir yıl nasıl görünür?</button>
+      <div class="remind"><h2>Hatırlatma</h2><p class="muted" id="remindText"></p><button type="button" class="secondary" id="remind"></button></div>
       <h2>Yedek</h2><p class="muted">Yazdıkların yalnızca bu telefonda. ${localStorage.getItem(BACKUP) ? `Son yedek: ${longDate(localStorage.getItem(BACKUP))} ${localStorage.getItem(BACKUP).slice(0, 4)}.` : 'Henüz yedek almadın.'}</p>
       <div class="pair"><button type="button" class="secondary" id="export">Yedek al</button>
       <label class="secondary">Yedekten yükle<input type="file" id="import" accept=".json,application/json"></label></div></section>`}`;
@@ -187,6 +188,7 @@ function renderGarden() {
   view.querySelector('#next').onclick = () => go(1);
   view.querySelector('#demo').onclick = () => { demo = demo ? null : demoYear(year); render(); scrollTo(0, 0); };
   if (!demo) {
+    showReminder();
     view.querySelector('#export').onclick = exportData;
     view.querySelector('#import').onchange = e => importData(e.target.files[0]);
   }
@@ -200,6 +202,52 @@ function summary(data, keys) {
   return `<section class="summary"><h2>Yılın özeti</h2>
     <p>En çok ${top.map(m => `<b>${m.name.toLocaleLowerCase('tr')}</b>`).join(' ve ')} günlerin oldu.${bestMonths.length === 1 ? ` İyi ve harika günlerin en çok olduğu ay <b>${bestMonths[0]}</b>.` : ''}</p>
     <ul>${MOODS.map(m => `<li>${flower(m.id)}<span>${m.name}</span><i style="--w:${count[m.id] / max};--c:${m.color}"></i><b>${count[m.id]}</b></li>`).join('')}</ul></section>`;
+}
+
+// Her akşam 20:00 hatırlatması. Göndericiye yalnızca telefonun bildirim adresi gider.
+const REMINDER_URL = 'https://bahcem-hatirlatici.yeliz-sari.workers.dev';
+const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const swReady = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(() => no(new Error('sw')), 8000))]);
+async function askServer(path, body) {
+  const res = await fetch(REMINDER_URL + path, body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error('server ' + res.status);
+  return res.json();
+}
+
+async function showReminder() {
+  const button = document.getElementById('remind'), text = document.getElementById('remindText');
+  if (!canPush()) {
+    text.textContent = 'Hatırlatma için Bahçem\'i ana ekrana ekleyip oradaki ikondan aç.';
+    button.hidden = true; return;
+  }
+  const paint = on => {
+    text.textContent = on ? 'Her akşam 20:00\'de "Günün nasıl geçti?" bildirimi gelir.' : 'İstersen her akşam 20:00\'de bildirim gelsin.';
+    button.textContent = on ? 'Hatırlatmayı kapat' : 'Her akşam 20:00\'de hatırlat';
+    button.onclick = () => toggleReminder(on, button);
+  };
+  paint(false);
+  const reg = await navigator.serviceWorker.getRegistration();
+  if (await reg?.pushManager.getSubscription() && Notification.permission === 'granted') paint(true);
+}
+
+async function toggleReminder(on, button) {
+  button.disabled = true;
+  try {
+    if (on) {
+      const sub = await (await swReady()).pushManager.getSubscription();
+      if (sub) { await askServer('/unsubscribe', { endpoint: sub.endpoint }); await sub.unsubscribe(); }
+      toast('Hatırlatma kapandı.');
+    } else {
+      if (await Notification.requestPermission() !== 'granted') { toast('Bildirim izni kapalı. Ayarlar > Bildirimler > Bahçem\'den açabilirsin.'); return; }
+      const reg = await swReady(), { key } = await askServer('/key');
+      await (await reg.pushManager.getSubscription())?.unsubscribe();
+      const bytes = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
+      try { await askServer('/subscribe', { endpoint: sub.endpoint }); } catch (e) { await sub.unsubscribe(); throw e; }
+      toast('Hatırlatma açıldı. Birazdan bir deneme bildirimi gelecek.');
+    }
+  } catch (e) { console.error(e); toast('Olmadı. İnternetini kontrol edip tekrar dene.'); }
+  finally { button.disabled = false; if (button.isConnected) showReminder(); }
 }
 
 async function exportData() {
