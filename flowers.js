@@ -1,6 +1,6 @@
 // Modlar ve geçici çizimler. Her çizim 100x140 kutuda, kökü (50,138) noktasında.
 // Kendi görselini kullanmak için ilgili modun art alanını şununla değiştir:
-//   art: () => '<image href="aycicegi.png" width="100" height="140" preserveAspectRatio="xMidYMax meet"/>'
+//   art: () => '<image href="gelincik.png" width="100" height="140" preserveAspectRatio="xMidYMax meet"/>'
 // ve dosya adını sw.js içindeki FILES listesine ekle.
 const fmt = n => n.toFixed(1);
 const line = (d, color, w) => `<path d="${d}" fill="none" stroke="${color}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
@@ -12,20 +12,6 @@ const LEAF = '#2f9150', LEAF_DARK = '#17693a';
 function leaf(len, w, color = LEAF, dark = LEAF_DARK) {
   return shape(`M0 0C${-w} ${-len * .3} ${-w * .8} ${-len * .75} 0 ${-len}C${w * .8} ${-len * .75} ${w} ${-len * .3} 0 0Z`, color)
     + line(`M0 ${-len * .08}L0 ${-len * .82}`, dark, 1.1);
-}
-
-function sunflower() {
-  let s = line('M50 138C52 110 49 80 50 45', LEAF, 4);
-  s += at(50, 118, -58, leaf(36, 14)) + at(50, 106, 56, leaf(33, 13));
-  const petal = (len, w, c) => shape(`M0 -8C${-w} -16 ${-w * .8} ${-len + 6} 0 ${-len}C${w * .8} ${-len + 6} ${w} -16 0 -8Z`, c);
-  for (let i = 0; i < 13; i++) s += at(50, 42, i * 27.7 + 14, petal(37, 7, '#ee9a00'));
-  for (let i = 0; i < 13; i++) s += at(50, 42, i * 27.7 + (i % 3) * 2, petal(35 + (i % 2) * 2, 7, '#ffc31f') + line('M0 -17L0 -28', '#d98200', 1));
-  s += '<circle cx="50" cy="42" r="14" fill="#6e3b1c"/>';
-  for (let i = 1; i < 34; i++) {
-    const r = 2.15 * Math.sqrt(i), a = i * 2.4;
-    s += `<circle cx="${fmt(50 + r * Math.cos(a))}" cy="${fmt(42 + r * Math.sin(a))}" r=".9" fill="#c98544"/>`;
-  }
-  return s;
 }
 
 function lavender() {
@@ -84,10 +70,19 @@ function poppy() {
   return s;
 }
 
+function tulip() {
+  let s = line('M50 138C48 112 52 88 50 58', LEAF, 3.6) + at(49,137,-22,leaf(70,9)) + at(51,137,25,leaf(58,9));
+  s += shape('M33 30C35 21 39 15 42 9C45 12 48 15 50 18C52 15 55 12 58 9C61 15 65 21 67 30L66 52L34 52Z','#2a0f22');
+  s += shape('M50 66C36 66 27 54 29 36C30 26 32 20 31 12C42 18 50 30 53 46Z','#4d1c3c');
+  s += shape('M50 66C64 66 73 54 71 36C70 26 68 20 69 12C58 18 50 30 47 46Z','#3d1530');
+  s += shape('M50 67C39 62 36 44 41 32C44 25 48 21 50 14C52 21 56 25 59 32C64 44 61 62 50 67Z','#6b2a53');
+  return s + line('M50 24L50 58M45 34C43 44 44 52 47 58M55 34C57 44 56 52 53 58','#8f4a74',1)+line('M35 26C33 38 34 48 39 56','#7a3b61',1);
+}
+
 const MOODS = [
-  { id: 'harika', name: 'Harika', plant: 'Ayçiçeği', hint: 'Mutlu, heyecanlı, gururlu', color: '#ffc31f', art: sunflower },
-  { id: 'iyi', name: 'İyi', plant: 'Lavanta', hint: 'Huzurlu, keyifli, umutlu', color: '#8450dc', art: lavender },
-  { id: 'siradan', name: 'Sıradan', plant: 'Eğrelti otu', hint: 'Ne iyi ne kötü, normal bir gün', color: '#46b85a', art: fern },
+  { id: 'harika', name: 'Harika', plant: 'Gelincik', hint: 'Mutlu, heyecanlı, enerjik', color: '#ef3a24', art: poppy },
+  { id: 'iyi', name: 'İyi', plant: 'Lavanta', hint: 'Huzurlu, keyifli, içi rahat', color: '#8450dc', art: lavender },
+  { id: 'siradan', name: 'Sıradan', plant: 'Eğrelti otu', hint: 'Ne iyi ne kötü, işe git gel', color: '#46b85a', art: fern },
   { id: 'dusuk', name: 'Düşük', plant: 'Çan çiçeği', hint: 'Üzgün, yorgun, yalnız', color: '#2459dc', art: bluebell },
-  { id: 'zor', name: 'Zor', plant: 'Gelincik', hint: 'Gergin, öfkeli, bunalmış', color: '#ef3a24', art: poppy },
+  { id: 'zor', name: 'Zor', plant: 'Koyu lale', hint: 'Gergin, öfkeli, bunalmış', color: '#4d1c3c', art: tulip },
 ];

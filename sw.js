@@ -1,5 +1,5 @@
 // Uygulama dosyalarını telefonda saklar. Dosyaları değiştirince VERSION'ı artır.
-const VERSION = 'bahce-4';
+const VERSION = 'bahce-5';
 const FILES = ['./', 'style.css', 'flowers.js', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
@@ -12,7 +12,7 @@ self.addEventListener('fetch', e => {
   e.respondWith(caches.open(VERSION).then(c => c.match(e.request, { ignoreSearch: true })).then(r => r || fetch(e.request)));
 });
 self.addEventListener('push', e => {
-  e.waitUntil(self.registration.showNotification('Günün nasıl geçti? 🌻', { body: 'Bugünün çiçeğini bahçene dik.', icon: 'icon-192.png' }));
+  e.waitUntil(self.registration.showNotification('Günün nasıl geçti? 🌺', { body: 'Bugünün çiçeğini bahçene dik.', icon: 'icon-192.png' }));
 });
 self.addEventListener('notificationclick', e => {
   e.notification.close();
